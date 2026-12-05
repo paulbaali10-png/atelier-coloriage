@@ -62,6 +62,10 @@ textarea:focus,input:focus{outline:3px solid var(--yellow);outline-offset:2px}
 .chip:active{background:var(--yellow)}
 .chip.dice{background:var(--yellow)}
 .chip.sel{background:var(--ink);color:#fff}
+.kidpill{border:2.5px solid var(--ink);background:var(--yellow);border-radius:999px;padding:8px 16px;font-weight:800;font-size:17px;min-height:46px;box-shadow:3px 3px 0 var(--ink);color:var(--ink)}
+.who{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px}
+.who button{border:2.5px solid var(--ink);border-radius:20px;background:var(--paper2);font-family:Fredoka;font-size:28px;min-height:110px;box-shadow:4px 4px 0 var(--ink);color:var(--ink)}
+.who button:active{background:var(--yellow)}
 
 .big{display:inline-flex;align-items:center;justify-content:center;gap:10px;border:2.5px solid var(--ink);border-radius:18px;padding:16px 28px;font-weight:800;font-size:21px;min-height:64px;box-shadow:4px 4px 0 var(--ink);color:#fff;background:var(--orange)}
 .big:active{transform:translate(2px,2px);box-shadow:2px 2px 0 var(--ink)}
@@ -141,6 +145,7 @@ textarea:focus,input:focus{outline:3px solid var(--yellow);outline-offset:2px}
       <h1>L'Atelier <span>à colorier</span></h1>
     </div>
     <div class="spacer"></div>
+    <button class="kidpill hidden" id="kidPill" aria-label="Changer de profil">👤 <span id="kidName"></span> ▾</button>
     <div class="counter hidden" id="counter"><span id="counterTxt">Dessins du jour</span><div class="dots" id="dots"></div></div>
   </header>
 
@@ -162,6 +167,18 @@ textarea:focus,input:focus{outline:3px solid var(--yellow);outline-offset:2px}
     <h2 style="font-size:28px">Bienvenue !</h2>
     <p>Avant de commencer, un parent doit choisir un <b>code secret à 4 chiffres</b>.<br>Il sert à régler la limite de dessins.</p>
     <button class="big" id="setupBtn">Choisir le code parent</button>
+  </section>
+
+  <!-- choix du profil -->
+  <section id="v-who" class="card hidden" style="text-align:center">
+    <h2 style="font-size:28px;margin-bottom:18px">Qui dessine ?</h2>
+    <div class="who" id="whoList"></div>
+  </section>
+
+  <section id="v-nokids" class="card hidden" style="text-align:center">
+    <h2 style="font-size:26px">Aucun profil pour l'instant</h2>
+    <p>Un parent doit ajouter le prénom de chaque enfant dans le mode parent.</p>
+    <button class="big" id="nokidsBtn">🔒 Mode parent</button>
   </section>
 
   <!-- create -->
@@ -249,13 +266,10 @@ textarea:focus,input:focus{outline:3px solid var(--yellow);outline-offset:2px}
   <section id="v-parent" class="hidden">
     <div class="card">
       <h2 style="font-size:26px">Réglages parent</h2>
+      <div id="kidsAdmin"></div>
       <div class="prow">
-        <div class="lbl">Dessins par jour<small>Les retouches (3 max par dessin) ne comptent pas.</small></div>
-        <div class="step"><button id="limMinus" aria-label="Moins">−</button><output id="limVal">2</output><button id="limPlus" aria-label="Plus">+</button></div>
-      </div>
-      <div class="prow">
-        <div class="lbl">Aujourd'hui<small id="todayInfo"></small></div>
-        <button class="big teal small" id="bonusBtn">+1 dessin aujourd'hui</button>
+        <div class="lbl">Ajouter un enfant<small>Chaque enfant a son compteur et sa galerie. Les retouches (3 max par dessin) ne comptent pas.</small></div>
+        <div class="inrow" style="min-width:260px;flex:1"><input type="text" id="newKid" maxlength="30" placeholder="Prénom"><button class="big teal small" id="addKidBtn">Ajouter</button></div>
       </div>
       <div class="prow">
         <div class="lbl">Code parent<small>4 chiffres.</small></div>
@@ -282,7 +296,7 @@ textarea:focus,input:focus{outline:3px solid var(--yellow);outline-offset:2px}
 </div>
 
 <div class="print-only" id="printSheet"></div>
-<script src="config.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="config.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

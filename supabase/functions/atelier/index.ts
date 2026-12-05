@@ -50,22 +50,28 @@ async function getSettings() {
   if (error) throw error;
   return data;
 }
-async function getUsage(day: string) {
-  const { data } = await sb.from("usage").select("used,bonus").eq("day", day).maybeSingle();
+const isUuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v);
+
+async function getUsage(day: string, kid: string) {
+  const { data } = await sb.from("usage").select("used,bonus").eq("day", day).eq("kid_id", kid).maybeSingle();
   return { used: data?.used ?? 0, bonus: data?.bonus ?? 0 };
 }
-async function status() {
+// État de l'atelier ; les compteurs sont ceux de l'enfant choisi sur la tablette.
+async function status(kidId?: unknown) {
   const s = await getSettings();
-  const day = parisDay();
-  const u = await getUsage(day);
-  return {
-    hasPin: !!s.pin_hash,
-    limit: s.daily_limit,
-    used: u.used,
-    bonus: u.bonus,
-    remaining: Math.max(0, s.daily_limit + u.bonus - u.used),
-    editMax: EDIT_MAX,
-  };
+  const { data: kids } = await sb.from("kids").select("id,name,daily_limit").order("created_at");
+  const list = (kids ?? []).map((k) => ({ id: k.id, name: k.name, limit: k.daily_limit }));
+  const base = { hasPin: !!s.pin_hash, editMax: EDIT_MAX, kids: list };
+  const kid = list.find((k) => k.id === kidId);
+  if (!kid) return { ...base, kid: null, limit: 0, used: 0, bonus: 0, remaining: 0 };
+  const u = await getUsage(parisDay(), kid.id);
+  return { ...base, kid: kid.id, limit: kid.limit, used: u.used, bonus: u.bonus, remaining: Math.max(0, kid.limit + u.bonus - u.used) };
+}
+async function requireKid(v: unknown) {
+  if (!isUuid(v)) throw new UserError("Choisis ton prénom d'abord.");
+  const { data } = await sb.from("kids").select("id").eq("id", v).maybeSingle();
+  if (!data) throw new UserError("Profil introuvable. Choisis ton prénom.", 404);
+  return v;
 }
 
 async function checkPin(pin: unknown) {
@@ -282,22 +288,22 @@ const DRAWING_COLS = "id,idea,svg,image_path,edits,created_at";
 const JOB_TIMEOUT_MS = 240_000;
 
 // Annule un travail et rend le dessin ou la retouche, une seule fois.
-async function failJob(job: { id: string; kind: string; day: string; drawing_id: string | null; prev_edits: number | null }, message: string) {
+async function failJob(job: { id: string; kind: string; day: string; kid_id: string | null; drawing_id: string | null; prev_edits: number | null }, message: string) {
   const { data: rows } = await sb.from("jobs").update({ status: "error", error: message })
     .eq("id", job.id).eq("status", "running").select("id");
   if (!rows?.length) return;
-  if (job.kind === "generate") await sb.rpc("refund_drawing", { p_day: job.day });
+  if (job.kind === "generate") await sb.rpc("refund_drawing_kid", { p_day: job.day, p_kid: job.kid_id });
   else if (job.drawing_id) await sb.from("drawings").update({ edits: job.prev_edits ?? 0 }).eq("id", job.drawing_id);
 }
 
-async function runGenerate(jobId: string, day: string, idea: string, style: string) {
-  const job = { id: jobId, kind: "generate", day, drawing_id: null, prev_edits: null };
+async function runGenerate(jobId: string, day: string, kid: string, idea: string, style: string) {
+  const job = { id: jobId, kind: "generate", day, kid_id: kid, drawing_id: null, prev_edits: null };
   try {
-    let row: { idea: string; svg?: string; image_path?: string };
+    let row: { idea: string; kid_id: string; svg?: string; image_path?: string };
     if (OPENAI_KEY) {
-      row = { idea, image_path: await storeImage(await generateImage(idea, style)) };
+      row = { idea, kid_id: kid, image_path: await storeImage(await generateImage(idea, style)) };
     } else {
-      row = { idea, svg: await askClaude(`Dessine cette idée de l'enfant : « ${idea} »`, style) };
+      row = { idea, kid_id: kid, svg: await askClaude(`Dessine cette idée de l'enfant : « ${idea} »`, style) };
     }
     const { data, error } = await sb.from("drawings").insert(row).select("id").single();
     if (error) throw error;
@@ -309,7 +315,7 @@ async function runGenerate(jobId: string, day: string, idea: string, style: stri
 }
 
 async function runEdit(jobId: string, drawingId: string, prevEdits: number, instr: string) {
-  const job = { id: jobId, kind: "edit", day: parisDay(), drawing_id: drawingId, prev_edits: prevEdits };
+  const job = { id: jobId, kind: "edit", day: parisDay(), kid_id: null, drawing_id: drawingId, prev_edits: prevEdits };
   try {
     const { data: d } = await sb.from("drawings").select("svg,image_path").eq("id", drawingId).single();
     if (d!.image_path) {
@@ -336,28 +342,29 @@ async function runEdit(jobId: string, drawingId: string, prevEdits: number, inst
 async function handle(body: Record<string, unknown>) {
   const action = body.action;
 
-  if (action === "status") return await status();
+  if (action === "status") return await status(body.kid);
 
   if (action === "setup") {
     const s = await getSettings();
     if (s.pin_hash) throw new UserError("Le code parent existe déjà.", 409);
     if (!isPin(body.newPin)) throw new UserError("Le code doit faire 4 chiffres.");
     await sb.from("settings").update({ pin_hash: await sha256(s.pin_salt + body.newPin) }).eq("id", 1);
-    return await status();
+    return await status(body.kid);
   }
 
   if (action === "generate") {
     const idea = String(body.idea ?? "").trim().slice(0, 300);
     if (idea.length < 3) throw new UserError("Écris ton idée d'abord !");
     const style = Object.hasOwn(STYLES, String(body.style)) ? String(body.style) : "bd";
+    const kid = await requireKid(body.kid);
     const day = parisDay();
-    const { data: ok, error } = await sb.rpc("reserve_drawing", { p_day: day });
+    const { data: ok, error } = await sb.rpc("reserve_drawing_kid", { p_day: day, p_kid: kid });
     if (error) throw error;
     if (!ok) throw new UserError("Plus de dessin aujourd'hui !", 429);
-    const { data: job, error: e2 } = await sb.from("jobs").insert({ kind: "generate", day, idea }).select("id").single();
-    if (e2) { await sb.rpc("refund_drawing", { p_day: day }); throw e2; }
-    EdgeRuntime.waitUntil(runGenerate(job.id, day, idea, style));
-    return { jobId: job.id, status: await status() };
+    const { data: job, error: e2 } = await sb.from("jobs").insert({ kind: "generate", day, idea, kid_id: kid, style }).select("id").single();
+    if (e2) { await sb.rpc("refund_drawing_kid", { p_day: day, p_kid: kid }); throw e2; }
+    EdgeRuntime.waitUntil(runGenerate(job.id, day, kid, idea, style));
+    return { jobId: job.id, status: await status(kid) };
   }
 
   if (action === "edit") {
@@ -383,46 +390,60 @@ async function handle(body: Record<string, unknown>) {
     if (!job) throw new UserError("Travail introuvable.", 404);
     if (job.status === "running" && Date.now() - new Date(job.created_at).getTime() > JOB_TIMEOUT_MS) {
       await failJob(job, "Le dessin a pris trop de temps. Réessaie (ça ne compte pas).");
-      return { status: "error", error: "Le dessin a pris trop de temps. Réessaie (ça ne compte pas).", counter: await status() };
+      return { status: "error", error: "Le dessin a pris trop de temps. Réessaie (ça ne compte pas).", counter: await status(job.kid_id ?? body.kid) };
     }
     if (job.status === "done") {
       const { data: drawing } = await sb.from("drawings").select(DRAWING_COLS).eq("id", job.drawing_id).single();
-      return { status: "done", drawing: withUrl(drawing), counter: await status() };
+      return { status: "done", drawing: withUrl(drawing), counter: await status(job.kid_id ?? body.kid) };
     }
-    if (job.status === "error") return { status: "error", error: job.error, counter: await status() };
+    if (job.status === "error") return { status: "error", error: job.error, counter: await status(job.kid_id ?? body.kid) };
     return { status: "running" };
   }
 
   if (action === "gallery") {
-    const { data, error } = await sb.from("drawings").select(DRAWING_COLS)
-      .order("created_at", { ascending: false }).limit(100);
+    let q = sb.from("drawings").select(DRAWING_COLS);
+    q = isUuid(body.kid) ? q.or(`kid_id.eq.${body.kid},kid_id.is.null`) : q.is("kid_id", null);
+    const { data, error } = await q.order("created_at", { ascending: false }).limit(100);
     if (error) throw error;
     return { drawings: (data ?? []).map(withUrl) };
   }
 
-  if (action === "parent_check") { await checkPin(body.pin); return await status(); }
+  if (action === "parent_check") { await checkPin(body.pin); return await status(body.kid); }
+
+  if (action === "add_kid") {
+    await checkPin(body.pin);
+    const name = String(body.name ?? "").trim().slice(0, 30);
+    if (!name) throw new UserError("Écris un prénom.");
+    const { count } = await sb.from("kids").select("id", { count: "exact", head: true });
+    if ((count ?? 0) >= 6) throw new UserError("6 profils maximum.");
+    const { data, error } = await sb.from("kids").insert({ name }).select("id").single();
+    if (error) throw error;
+    return await status(body.kid ?? data.id);
+  }
 
   if (action === "set_limit") {
     await checkPin(body.pin);
+    const target = await requireKid(body.target);
     const limit = Number(body.limit);
     if (!Number.isInteger(limit) || limit < 1 || limit > 10) throw new UserError("Limite entre 1 et 10.");
-    await sb.from("settings").update({ daily_limit: limit }).eq("id", 1);
-    return await status();
+    await sb.from("kids").update({ daily_limit: limit }).eq("id", target);
+    return await status(body.kid);
   }
 
   if (action === "bonus") {
     await checkPin(body.pin);
+    const target = await requireKid(body.target);
     const day = parisDay();
-    const u = await getUsage(day);
-    await sb.from("usage").upsert({ day, used: u.used, bonus: u.bonus + 1 });
-    return await status();
+    const u = await getUsage(day, target);
+    await sb.from("usage").upsert({ day, kid_id: target, used: u.used, bonus: u.bonus + 1 }, { onConflict: "day,kid_id" });
+    return await status(body.kid);
   }
 
   if (action === "set_pin") {
     const s = await checkPin(body.pin);
     if (!isPin(body.newPin)) throw new UserError("Le code doit faire 4 chiffres.");
     await sb.from("settings").update({ pin_hash: await sha256(s.pin_salt + body.newPin) }).eq("id", 1);
-    return await status();
+    return await status(body.kid);
   }
 
   if (action === "delete") {

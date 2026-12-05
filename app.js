@@ -6,6 +6,9 @@ const CFG = window.ATELIER_CONFIG || {};
 const FN_URL = (CFG.supabaseUrl || "").replace(/\/$/, "") + "/functions/v1/atelier";
 
 let style = "bd";
+let kid = null;
+try{ kid = localStorage.getItem("atelier-kid"); }catch(_){}
+function setKid(id){ kid=id; try{ id ? localStorage.setItem("atelier-kid", id) : localStorage.removeItem("atelier-kid"); }catch(_){} }
 let st = { hasPin:false, limit:2, used:0, bonus:0, remaining:0, editMax:3 };
 let current = null, busy = false, parentPin = null;
 
@@ -16,7 +19,7 @@ async function api(action, payload={}, timeoutMs=20000){
   try{
     r = await fetch(FN_URL, { method:"POST", signal:ctrl.signal,
       headers:{ "Content-Type":"application/json", "apikey": CFG.publishableKey || "" },
-      body: JSON.stringify({ action, ...payload }) });
+      body: JSON.stringify({ action, kid, ...payload }) });
   }catch(e){ throw new Error(e.name==="AbortError" ? "Ça met trop de temps. Vérifie internet et réessaie." : "Pas de connexion internet ?"); }
   finally{ clearTimeout(t); }
   const data = await r.json().catch(()=>({}));
@@ -45,6 +48,10 @@ function slug(s){ return (s||"dessin").toLowerCase().normalize("NFD").replace(/[
 
 /* ---------- counter ---------- */
 function renderCounter(){
+  const me=(st.kids||[]).find(k=>k.id===st.kid);
+  $("#kidPill").classList.toggle("hidden", !me);
+  if(me) $("#kidName").textContent=me.name;
+  renderKidsAdmin();
   const total=st.limit+st.bonus, left=st.remaining;
   $("#counter").classList.remove("hidden");
   $("#counterTxt").textContent = left>0 ? `Il te reste ${left} dessin${left>1?"s":""}` : "Plus de dessin aujourd'hui";
@@ -52,8 +59,6 @@ function renderCounter(){
   for(let i=0;i<Math.min(total,10);i++){ const d=document.createElement("span"); d.className="dot"+(i<left?"":" off"); dots.appendChild(d); }
   $("#createCard").classList.toggle("hidden", left<=0);
   $("#limitCard").classList.toggle("hidden", left>0);
-  $("#todayInfo").textContent = `${st.used} dessin(s) fait(s), ${left} restant(s).`;
-  $("#limVal").textContent = st.limit;
 }
 
 /* ---------- navigation ---------- */
@@ -275,27 +280,46 @@ async function submitPin(){
     if(!pinFirst){ pinFirst=pinBuf; pinBuf=""; $("#pinTitle").textContent="Tape-le une 2e fois"; drawPin(); return; }
     if(pinBuf!==pinFirst){ $("#pinErr").textContent="Les deux codes sont différents, recommence"; pinFirst=""; pinBuf=""; $("#pinTitle").textContent="Choisis un code à 4 chiffres"; drawPin(); return; }
     try{
-      if(pinMode==="setup"){ st=await api("setup",{ newPin:pinBuf }); $("#pinModal").classList.add("hidden"); startApp(); }
+      if(pinMode==="setup"){ st=await api("setup",{ newPin:pinBuf }); parentPin=pinBuf; $("#pinModal").classList.add("hidden"); $("#nav").classList.remove("hidden"); $(".tab.lock").textContent="🔓 Parent"; go("parent"); renderCounter(); msg($("#parentMsg"),"Ajoute maintenant le prénom de chaque enfant."); }
       else { st=await api("set_pin",{ pin:parentPin, newPin:pinBuf }); parentPin=pinBuf; $("#pinModal").classList.add("hidden"); msg($("#parentMsg"),"Code changé."); }
     }catch(e){ $("#pinErr").textContent=e.message; pinBuf=""; pinFirst=""; drawPin(); }
   } finally { pinBusy=false; }
 }
-$("#pinCancel").addEventListener("click",()=>{ $("#pinModal").classList.add("hidden"); if(pinMode==="check") go("create"); });
+$("#pinCancel").addEventListener("click",()=>{ $("#pinModal").classList.add("hidden"); if(pinMode==="check") route(); });
 $("#setupBtn").addEventListener("click",()=>askPin("setup"));
 $("#pinChange").addEventListener("click",()=>askPin("change"));
 
 /* ---------- parent ---------- */
-async function changeLimit(d){
-  const v=Math.max(1,Math.min(10,st.limit+d)); if(v===st.limit) return;
-  try{ st=await api("set_limit",{ pin:parentPin, limit:v }); renderCounter(); }catch(e){ msg($("#parentMsg"),e.message,true); }
+function renderKidsAdmin(){
+  const box=$("#kidsAdmin"); if(!box) return; box.innerHTML="";
+  (st.kids||[]).forEach(k=>{
+    const row=document.createElement("div"); row.className="prow";
+    const lbl=document.createElement("div"); lbl.className="lbl"; lbl.textContent=k.name;
+    const sm=document.createElement("small"); sm.textContent=`${k.limit} dessin${k.limit>1?"s":""} par jour`; lbl.appendChild(sm);
+    const step=document.createElement("div"); step.className="step";
+    const minus=document.createElement("button"); minus.textContent="−"; minus.setAttribute("aria-label",`Moins de dessins pour ${k.name}`);
+    const out=document.createElement("output"); out.textContent=k.limit;
+    const plus=document.createElement("button"); plus.textContent="+"; plus.setAttribute("aria-label",`Plus de dessins pour ${k.name}`);
+    minus.onclick=()=>changeLimit(k,-1); plus.onclick=()=>changeLimit(k,1);
+    step.append(minus,out,plus);
+    const bonus=document.createElement("button"); bonus.className="big teal small"; bonus.textContent="+1 aujourd'hui";
+    bonus.onclick=async()=>{ try{ st=await api("bonus",{ pin:parentPin, target:k.id }); renderCounter(); msg($("#parentMsg"),`Un dessin de plus pour ${k.name} aujourd'hui.`); }catch(e){ msg($("#parentMsg"),e.message,true); } };
+    row.append(lbl,step,bonus); box.appendChild(row);
+  });
 }
-$("#limMinus").addEventListener("click",()=>changeLimit(-1));
-$("#limPlus").addEventListener("click",()=>changeLimit(1));
-$("#bonusBtn").addEventListener("click", async ()=>{
-  try{ st=await api("bonus",{ pin:parentPin }); renderCounter(); msg($("#parentMsg"),"Un dessin de plus pour aujourd'hui."); }
-  catch(e){ msg($("#parentMsg"),e.message,true); }
+async function changeLimit(k,d){
+  const v=Math.max(1,Math.min(10,k.limit+d)); if(v===k.limit) return;
+  try{ st=await api("set_limit",{ pin:parentPin, target:k.id, limit:v }); renderCounter(); }catch(e){ msg($("#parentMsg"),e.message,true); }
+}
+$("#addKidBtn").addEventListener("click", async ()=>{
+  const name=$("#newKid").value.trim(); if(!name) return;
+  try{
+    st=await api("add_kid",{ pin:parentPin, name }); $("#newKid").value="";
+    if(!kid && st.kid) setKid(st.kid);
+    renderCounter(); msg($("#parentMsg"),`${name} est ajouté.`);
+  }catch(e){ msg($("#parentMsg"),e.message,true); }
 });
-$("#lockBtn").addEventListener("click",()=>{ parentPin=null; $(".tab.lock").textContent="🔒 Parent"; go("create"); });
+$("#lockBtn").addEventListener("click",()=>{ parentPin=null; $(".tab.lock").textContent="🔒 Parent"; route(); });
 
 /* ---------- dictée (Web Speech API) ---------- */
 function setupDictation(){
@@ -319,13 +343,32 @@ function setupDictation(){
 /* ---------- boot ---------- */
 async function refreshStatus(){ try{ st=await api("status"); renderCounter(); }catch(_){} }
 function startApp(){ $("#nav").classList.remove("hidden"); renderChips(); renderCounter(); go("create"); }
+// Choisit l'écran selon l'état : code parent, profils, enfant choisi sur cette tablette.
+function route(){
+  if(!st.hasPin){ show("v-setup"); return; }
+  if(!(st.kids||[]).length){ $("#nav").classList.add("hidden"); show("v-nokids"); return; }
+  if(!st.kid){ showWho(); return; }
+  startApp();
+}
+function showWho(){
+  $("#nav").classList.add("hidden"); $("#counter").classList.add("hidden"); $("#kidPill").classList.add("hidden");
+  const box=$("#whoList"); box.innerHTML="";
+  (st.kids||[]).forEach(k=>{
+    const b=document.createElement("button"); b.textContent=k.name;
+    b.onclick=async()=>{ setKid(k.id); try{ st=await api("status"); }catch(_){} current=null; route(); };
+    box.appendChild(b);
+  });
+  show("v-who");
+}
+$("#kidPill").addEventListener("click",()=>{ if(!busy){ setKid(null); st.kid=null; showWho(); } });
+$("#nokidsBtn").addEventListener("click",()=>{ $("#nav").classList.remove("hidden"); askPin("check"); });
 async function boot(){
   buildPad(); setupDictation();
   if(!CFG.supabaseUrl){ $("#bootTitle").textContent="Configuration manquante"; return; }
   try{ st=await api("status"); }
   catch(e){ $("#bootTitle").textContent="L'atelier ne répond pas"; $("#bootTxt").textContent=e.message+" Recharge la page dans un moment."; return; }
-  if(!st.hasPin){ show("v-setup"); return; }
-  startApp();
+  if(kid && !st.kid) setKid(null);
+  route();
 }
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden && !busy && $("#nav") && !$("#nav").classList.contains("hidden")) refreshStatus(); });
 boot();
